@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <link rel="stylesheet" href="Styles\feedback_styles.css">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Feedback</title>
+    <link rel="icon" type="image/x-icon" href="Media\Image\favicon.ico">
+</head>
+<body>
+    <a href="The website.html" class="back-button">
+        <img src="Media\Image\Back_button.png" alt="Back button">
+    </a>
+    <h1>Feedback and Comments</h1>
+
+    <!-- User Profile Section -->
+    <div style="border: 1px solid #ddd; padding: 10px; margin-bottom: 20px; background-color: #f9f9f9;">
+        <p style="margin: 0 0 5px 0;">
+            Login ID:
+            <span id="user-id" style="font-weight: bold;">Loading...</span>
+            <span id="mod-status-display" style="display: none; color: white; background-color: red; font-size: 0.8em; font-weight: bold; border-radius: 4px; padding: 2px 5px; margin-left: 5px;">(Moderator)</span>
+        </p>
+
+        <!-- Persistent Display Name Input -->
+        <label for="display-name-input" style="font-weight: bold; display: block; margin-top: 10px;">Your Display Name:</label>
+        <input type="text" id="display-name-input" placeholder="Enter your persistent name" maxlength="20"
+               style="padding: 5px; border: 1px solid #ccc; border-radius: 4px; width: 200px;">
+        <span id="name-status" style="margin-left: 10px; font-size: 0.8em;"></span>
+    </div>
+
+    <p>Status: <span id="app-status" style="font-weight: bold;">Initializing...</span></p>
+
+    <!-- Debugging Note for the User (Visible on failure) -->
+    <div id="debug-info" style="border: 1px solid #f00; padding: 10px; margin-bottom: 20px; background-color: #fee; font-size: 0.9em; display: none;">
+        <p style="margin: 0; font-weight: bold; color: red;">DEBUGGING TIP: Connection Failed!</p>
+        <p style="margin: 5px 0 0 0;">The application has stopped. Please **open the JavaScript Console (F12)** and look for a `FirebaseError` to determine if it is an **Auth Error** or a **Permission Denied** error.</p>
+        <p style="margin: 5px 0 0 0;">**Required Public Path (Comments):** <code>artifacts/<span id="app-id-display"></span>/public/data/feedback_comments</code></p>
+        <p style="margin: 0;">**Required Private Path (Profile):** <code>artifacts/<span id="app-id-display"></span>/users/{userId}/profile/settings</code></p>
+    </div>
+
+    <!-- Section 1: Main Comment Submission Form -->
+    <h2>Leave General Feedback</h2>
+    <div id="submission-section">
+        <textarea id="comment-input" rows="5" cols="60" placeholder="Type your comment here..."></textarea>
+        <br>
+        <button id="submit-button">Submit Comment</button>
+        <p id="message" style="color: green;"></p>
+    </div>
+
+    <hr>
+
+    <!-- Section 2: Comments Display Area -->
+    <h2>Comments Wall</h2>
+    <div id="comments-container">
+        <p>Loading comments...</p>
+    </div>
+
+    <script type="module">
+        // Import necessary Firebase functions
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, query, onSnapshot, serverTimestamp, setLogLevel, doc, deleteDoc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // =========================================================================
+        // === CRITICAL FIX: MANUALLY PASTE YOUR FIREBASE CONFIGURATION HERE ===
+        // =========================================================================
+        const MANUAL_FIREBASE_CONFIG = {
+            apiKey: "AIzaSyAzePqEXLGRCHXfmmRlK66bgboA9Sa6egA",
+            authDomain: "feedback-page-701d6.firebaseapp.com",
+            projectId: "feedback-page-701d6",
+            storageBucket: "feedback-page-701d6.firebasestorage.app",
+            messagingSenderId: "992736046241",
+            appId: "1:992736046241:web:750bb38fe014c35eb454e0",
+            measurementId: "G-PW1C9B6D41"
+        };
+        // =========================================================================
+
+        // NEW: Moderator Management (Hardcoded List for Simplicity)
+        const MODERATOR_USER_IDS = [
+            '2aZkyebn4chOPL3Hild7xv6uSfj2',
+            'guPolUQJutWyDlH7QzRr6MTyPRK2'
+            // Add more UIDs as needed. The logged-in user's UID is displayed on the page.
+        ];
+
+        // Global variables provided by the environment (used as fallback)
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const envFirebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        // Use manual config if provided, otherwise fall back to environment config
+        const firebaseConfig = Object.keys(MANUAL_FIREBASE_CONFIG).length > 0 ? MANUAL_FIREBASE_CONFIG : envFirebaseConfig;
+
+        let db;
+        let auth;
+        let app;
+        let userId = 'unknown';
+        let isModerator = false;
+
+        // UI Elements
+        const statusEl = document.getElementById('app-status');
+        const debugInfoEl = document.getElementById('debug-info');
+        const modStatusDisplayEl = document.getElementById('mod-status-display');
+        const displayNameInputEl = document.getElementById('display-name-input');
+        const nameStatusEl = document.getElementById('name-status');
+
+        // Display the app ID for debugging reference
+        document.getElementById('app-id-display').textContent = appId;
+
+        // Set Firebase logging level (optional but helpful for debugging)
+        setLogLevel('Debug');
+
+        // --- Core Firebase Initialization ---
+        function initializeCoreServices() {
+            if (!firebaseConfig || !firebaseConfig.projectId) {
+                const errorMessage = 'FATAL ERROR: Missing Firebase Project ID (Configuration not found).';
+                console.error(errorMessage, firebaseConfig);
+                statusEl.textContent = errorMessage;
+                statusEl.style.color = 'red';
+                document.getElementById('comments-container').innerHTML = '<p style="color: red; font-weight: bold;">FATAL ERROR: Connection configuration is missing.</p>';
+                debugInfoEl.style.display = 'block';
+                return false;
+            }
+
+            try {
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                statusEl.textContent = 'Core Services Initialized.';
+                return true;
+            } catch (error) {
+                console.error("Firebase Initialization Error:", error);
+                statusEl.textContent = 'FATAL ERROR: Initialization Failed (See Console).';
+                statusEl.style.color = 'red';
+                document.getElementById('comments-container').innerHTML = '<p style="color: red; font-weight: bold;">FATAL ERROR: Check the JavaScript console for details.</p>';
+                debugInfoEl.style.display = 'block';
+                return false;
+            }
+        }
+
+        // --- Firebase Authentication and Database Connection (FIXED LOGIC) ---
+        async function initializeAuthAndDatabase() {
+            if (!initializeCoreServices()) {
+                return;
+            }
+
+            statusEl.textContent = 'Authenticating...';
+
+            let customTokenFailed = false;
+
+            // 1. Attempt Custom Token Sign-In (Preferred method)
+            if (initialAuthToken) {
+                try {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                    console.log("Successfully authenticated via Custom Token.");
+                } catch (error) {
+                    console.warn(`Custom token sign-in failed (${error.code}). Attempting anonymous fallback.`);
+                    // Mark failure only for specific mismatch/expired errors to prevent infinite loops
+                    if (error.code === 'auth/custom-token-mismatch' || error.code === 'auth/invalid-custom-token') {
+                        customTokenFailed = true;
+                    } else {
+                        // For other critical errors (e.g., network), log and exit authentication
+                        console.error("Critical error during custom token sign-in:", error);
+                        statusEl.textContent = 'CRITICAL AUTH ERROR! See Console.';
+                        statusEl.style.color = 'red';
+                        debugInfoEl.style.display = 'block';
+                        // Continue execution to let onAuthStateChanged run
+                    }
+                }
+            }
+
+            // 2. Attempt Anonymous Sign-In (Fallback if Custom Token failed or was skipped)
+            if (customTokenFailed || !initialAuthToken) {
+                try {
+                    await signInAnonymously(auth);
+                    console.log("Successfully authenticated via Anonymous Sign-in (Fallback).");
+                } catch (error) {
+                    console.error("CRITICAL AUTHENTICATION FAILURE (Anonymous Sign-in failed):", error);
+                    statusEl.textContent = 'CRITICAL AUTH ERROR! See Console. (Is Anonymous Auth Enabled?)';
+                    statusEl.style.color = 'red';
+                    document.getElementById('user-id').textContent = 'AUTH FAILED';
+                    debugInfoEl.style.display = 'block';
+                    // Continue execution
+                }
+            }
+
+
+            // This listener will fire regardless of success/failure, setting up the DB connection
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    userId = user.uid;
+                    document.getElementById('user-id').textContent = userId;
+
+                    isModerator = MODERATOR_USER_IDS.includes(userId);
+
+                    if (isModerator) {
+                        modStatusDisplayEl.style.display = 'inline';
+                    } else {
+                        modStatusDisplayEl.style.display = 'none';
+                    }
+
+                    statusEl.textContent = 'Authenticated. Connecting to Database...';
+                    statusEl.style.color = 'blue';
+
+                    // Load/Set Display Name and start listeners
+                    loadAndSetDisplayName(userId).then(() => {
+                        listenForComments(); // Start comment stream after profile is ready
+                    });
+
+                } else {
+                    document.getElementById('user-id').textContent = 'Not Authenticated';
+                    modStatusDisplayEl.style.display = 'none';
+                    // Only update status if it's still 'Authenticating...' or the generic failure message
+                    if (statusEl.textContent.includes('Authenticating') || statusEl.textContent.includes('CRITICAL AUTH')) {
+                        statusEl.textContent = 'Authentication Failed.';
+                        statusEl.style.color = 'red';
+                    }
+                    debugInfoEl.style.display = 'block';
+                }
+            }, (error) => {
+                console.error("Error during onAuthStateChanged listener:", error);
+                statusEl.textContent = 'CRITICAL AUTH STATE ERROR! See Console.';
+                statusEl.style.color = 'red';
+                debugInfoEl.style.display = 'block';
+            });
+        }
+
+
+        // --- Profile Persistence Functions ---
+
+        const getUserProfileRef = (uid) => doc(db, `artifacts/${appId}/users/${uid}/profile/settings`);
+
+        async function saveDisplayName(newName) {
+            if (!auth.currentUser || !newName) {
+                return;
+            }
+
+            newName = newName.trim();
+            if (newName.length === 0) {
+                nameStatusEl.textContent = 'Name cannot be empty.';
+                nameStatusEl.style.color = 'red';
+                return;
+            }
+
+            nameStatusEl.textContent = 'Saving...';
+            nameStatusEl.style.color = 'orange';
+
+            try {
+                await setDoc(getUserProfileRef(userId), { displayName: newName }, { merge: true });
+                nameStatusEl.textContent = 'Saved!';
+                nameStatusEl.style.color = 'green';
+            } catch (e) {
+                console.error("Error saving display name:", e);
+                nameStatusEl.textContent = 'Save Failed!';
+                nameStatusEl.style.color = 'red';
+
+                // --- ENHANCED DEBUGGING ---
+                if (e.code === 'permission-denied') {
+                    console.error("\n*** FIREBASE SECURITY RULE CHECK NEEDED FOR PROFILE ***");
+                    console.error("Profile saving failed. You must ensure your rules allow read/write access for *only* the current authenticated user (request.auth.uid == userId) to this path:");
+                    console.error(`Required Rule Path: artifacts/${appId}/users/{userId}/profile/settings`);
+                    console.error("********************************************************\n");
+                }
+                // --------------------------
+            }
+            setTimeout(() => { nameStatusEl.textContent = ''; }, 3000);
+        }
+
+        async function loadAndSetDisplayName(uid) {
+            const profileRef = getUserProfileRef(uid);
+
+            // Set the default name immediately
+            const defaultName = `User-${uid.substring(0, 8)}`;
+            displayNameInputEl.value = defaultName;
+
+            try {
+                const docSnap = await getDoc(profileRef);
+                let loadedName = defaultName;
+
+                if (docSnap.exists()) {
+                    loadedName = docSnap.data().displayName || defaultName;
+                    displayNameInputEl.value = loadedName;
+                } else {
+                    // Save the default name for persistence (don't await)
+                    saveDisplayName(defaultName);
+                }
+            } catch (e) {
+                console.error("Error loading display name (This usually indicates a read rule problem):", e);
+                // No need to show red status, just log the error and continue with default name
+            }
+
+            // Attach event listeners for automatic saving
+            displayNameInputEl.addEventListener('blur', (e) => {
+                saveDisplayName(e.target.value);
+            });
+            displayNameInputEl.addEventListener('keypress', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    displayNameInputEl.blur(); // Trigger blur to save
+                }
+            });
+        }
+
+
+        // --- Firestore Operations (Comments) ---
+
+        const getCommentsCollectionRef = () => collection(db, `artifacts/${appId}/public/data/feedback_comments`);
+
+        async function saveComment(text) {
+            if (!auth.currentUser) {
+                console.error("Cannot save comment: User not authenticated.");
+                document.getElementById('message').textContent = 'ERROR: You must be signed in to comment.';
+                document.getElementById('message').style.color = 'red';
+                return;
+            }
+
+            const displayName = displayNameInputEl.value.trim() || `User-${userId.substring(0, 8)}`;
+
+            const messageEl = document.getElementById('message');
+            messageEl.textContent = 'Submitting...';
+            messageEl.style.color = 'blue';
+
+            try {
+                await addDoc(getCommentsCollectionRef(), {
+                    userId: userId,
+                    userName: displayName, // Use the user's chosen name
+                    text: text,
+                    timestamp: serverTimestamp()
+                });
+
+                messageEl.textContent = 'Comment submitted successfully!';
+                messageEl.style.color = 'green';
+                document.getElementById('comment-input').value = '';
+
+            } catch (e) {
+                console.error("Error adding document:", e);
+                messageEl.textContent = 'Failed to submit comment. Check console for details. (PERMISSION DENIED)';
+                messageEl.style.color = 'red';
+                debugInfoEl.style.display = 'block';
+
+                // --- ENHANCED DEBUGGING ---
+                if (e.code === 'permission-denied') {
+                    console.error("\n*** FIREBASE SECURITY RULE CHECK NEEDED FOR PUBLIC DATA CREATE ***");
+                    console.error("Comment submission failed. You must ensure your rules allow write access (request.auth != null) to this path:");
+                    console.error(`Required Rule Path: artifacts/${appId}/public/data/feedback_comments`);
+                    console.error("********************************************************\n");
+                }
+                // --------------------------
+            }
+            setTimeout(() => { messageEl.textContent = ''; }, 3000);
+        }
+
+        async function saveReply(parentId, text, replyMessageEl) {
+            if (!auth.currentUser) {
+                console.error("Cannot save reply: User not authenticated.");
+                replyMessageEl.textContent = 'ERROR: You must be signed in to reply.';
+                replyMessageEl.style.color = 'red';
+                return;
+            }
+
+            const displayName = displayNameInputEl.value.trim() || `User-${userId.substring(0, 8)}`;
+
+            replyMessageEl.textContent = 'Submitting reply...';
+            replyMessageEl.style.color = 'blue';
+
+            try {
+                const repliesCollectionRef = collection(doc(getCommentsCollectionRef(), parentId), 'replies');
+
+                await addDoc(repliesCollectionRef, {
+                    userId: userId,
+                    userName: displayName, // Use the user's chosen name
+                    text: text,
+                    timestamp: serverTimestamp()
+                });
+
+                replyMessageEl.textContent = 'Reply submitted!';
+                replyMessageEl.style.color = 'green';
+
+            } catch (e) {
+                console.error("Error adding reply:", e);
+                replyMessageEl.textContent = 'Failed to submit reply. Check console for details. (PERMISSION DENIED)';
+                replyMessageEl.style.color = 'red';
+                debugInfoEl.style.display = 'block';
+                // --- ENHANCED DEBUGGING (Same path as comments) ---
+                if (e.code === 'permission-denied') {
+                    console.error("\n*** FIREBASE SECURITY RULE CHECK NEEDED FOR REPLIES CREATE ***");
+                    console.error("Reply submission failed. You must ensure your rules allow write access (request.auth != null) to this path:");
+                    console.error(`Required Rule Path: artifacts/${appId}/public/data/feedback_comments/{commentId}/replies`);
+                    console.error("********************************************************\n");
+                }
+                // --------------------------
+            }
+            setTimeout(() => { replyMessageEl.textContent = ''; }, 3000);
+        }
+
+        async function deleteCommentOrReply(parentId, commentId, isReply = false) {
+            if (!auth.currentUser) {
+                console.error("Cannot delete: User not authenticated.");
+                return;
+            }
+
+            // In the live environment, use a custom modal instead of prompt
+            const confirmation = window.prompt("Are you sure you want to delete this? Type 'YES' to confirm deletion:", 'NO');
+            if (!confirmation || confirmation.toUpperCase() !== 'YES') return;
+
+            try {
+                let docRef;
+                if (isReply) {
+                    const repliesCollectionRef = collection(doc(getCommentsCollectionRef(), parentId), 'replies');
+                    docRef = doc(repliesCollectionRef, commentId);
+                } else {
+                    docRef = doc(getCommentsCollectionRef(), commentId);
+                }
+
+                await deleteDoc(docRef);
+                console.log("Document successfully deleted:", commentId);
+
+            } catch (e) {
+                console.error("Error deleting document:", e);
+                // --- ENHANCED DEBUGGING ---
+                if (e.code === 'permission-denied') {
+                    console.error("\n*** FIREBASE SECURITY RULE CHECK NEEDED FOR DELETION ***");
+                    console.error("Deletion failed. You must ensure your rules allow 'delete' access for the owner or a moderator.");
+                    console.error("********************************************************\n");
+                }
+                // --------------------------
+                debugInfoEl.style.display = 'block';
+            }
+        }
+
+        // Using a basic custom alert/confirm function to avoid iframe issues (unchanged)
+        function confirm(message) {
+            const result = window.prompt(message + ' Type "YES" to confirm deletion:', 'NO');
+            return result && result.toUpperCase() === 'YES';
+        }
+
+        function alert(message) {
+            console.warn("Custom Alert Message:", message);
+        }
+
+        // Helper function (unchanged logic)
+        function getUserDisplayHtml(data) {
+            const isOwnerMod = MODERATOR_USER_IDS.includes(data.userId);
+            const userNameDisplay = data.userName || `User (${data.userId ? data.userId.substring(0, 8) : 'Unknown'}...)`;
+
+            const modTag = isOwnerMod ?
+                `<span style="color: white; background-color: red; font-size: 0.7em; font-weight: bold; border-radius: 4px; padding: 2px 4px; margin-left: 5px;">MODERATOR</span>` : '';
+
+            return {
+                displayName: userNameDisplay,
+                tagHtml: modTag
+            };
+        }
+
+
+        // --- Dynamic UI Generation and Listeners ---
+
+        function createReplyForm(parentId) {
+            const currentName = displayNameInputEl.value.trim() || `User-${userId.substring(0, 8)}`;
+            return `
+                        <div style="padding: 10px; border: 1px solid #ccc; margin: 5px 0 10px 30px;">
+                            <p style="margin-top: 0; font-weight: bold;">Submit Reply:</p>
+                            <p style="font-size: 0.8em; color: #555;">(Posting as: ${currentName})</p>
+                            <textarea id="reply-text-input-${parentId}" rows="2" cols="50" placeholder="Type your reply here..." style="width: 98%; margin-top: 5px;"></textarea><br>
+                            <button class="reply-submit-btn" data-parent-id="${parentId}">Post Reply</button>
+                            <span id="reply-message-${parentId}" style="margin-left: 10px; font-size: 0.9em;"></span>
+                        </div>
+                    `;
+        }
+
+        function listenForReplies(parentId, container) {
+            const repliesCollectionRef = collection(doc(getCommentsCollectionRef(), parentId), 'replies');
+            const q = query(repliesCollectionRef);
+
+            onSnapshot(q, (snapshot) => {
+                container.innerHTML = '';
+
+                let replyDocuments = [];
+                snapshot.forEach((doc) => {
+                    replyDocuments.push({ id: doc.id, ...doc.data() });
+                });
+
+                replyDocuments.sort((a, b) => {
+                    const timeA = a.timestamp ? a.timestamp.toMillis() : 0;
+                    const timeB = b.timestamp ? b.timestamp.toMillis() : 0;
+                    return timeA - timeB;
+                });
+
+
+                replyDocuments.forEach((data) => {
+                    const displayInfo = getUserDisplayHtml(data);
+                    const date = data.timestamp ? new Date(data.timestamp.toDate()).toLocaleString() : 'Just now (syncing...)';
+
+                    const replyElement = document.createElement('div');
+                    replyElement.style.padding = '5px 0';
+
+                    const canDelete = (data.userId === userId) || isModerator;
+                    const deleteButtonHtml = canDelete ?
+                        `<button data-id="${data.id}" data-parent-id="${parentId}" class="delete-reply-btn" style="color: red; margin-left: 10px; cursor: pointer; border: none; background: none; padding: 0;">[X Delete]</button>` : '';
+
+                    replyElement.innerHTML = `
+                                <p style="margin: 0; font-weight: bold; font-size: 0.95em; display: inline;">${displayInfo.displayName} (Reply):</p>
+                                ${displayInfo.tagHtml}
+                                ${deleteButtonHtml}
+                                <p style="margin: 0 0 5px 0; padding-left: 10px; font-size: 0.9em;">${data.text}</p>
+                                <p style="margin: 0; font-size: 0.75em; color: darkgray;">— ${date}</p>
+                            `;
+                    container.appendChild(replyElement);
+
+                    if (canDelete) {
+                        replyElement.querySelector('.delete-reply-btn').addEventListener('click', (e) => {
+                            const replyId = e.target.getAttribute('data-id');
+                            const parent = e.target.getAttribute('data-parent-id');
+                            deleteCommentOrReply(parent, replyId, true);
+                        });
+                    }
+                });
+            }, (error) => {
+                console.error(`Error listening to replies for ${parentId}:`, error);
+                if (error.code === 'permission-denied') {
+                    console.error("\n*** FIREBASE SECURITY RULE CHECK NEEDED FOR REPLIES READ ***");
+                    console.error("The most likely cause is that your Firestore Security Rules deny read access to the data path.");
+                    console.error(`Required Rule Path: artifacts/${appId}/public/data/feedback_comments/{commentId}/replies`);
+                    console.error("\n****************************************************************\n");
+                }
+            });
+        }
+
+        function listenForComments() {
+            const container = document.getElementById('comments-container');
+            const q = query(getCommentsCollectionRef());
+
+            onSnapshot(q, (snapshot) => {
+                statusEl.textContent = 'Connected. Displaying comments.';
+                statusEl.style.color = 'green';
+                debugInfoEl.style.display = 'none';
+
+                container.innerHTML = '';
+
+                if (snapshot.empty) {
+                    container.innerHTML = '<p>No comments yet. Be the first to leave one!</p>';
+                    return;
+                }
+
+                let commentDocuments = [];
+                snapshot.forEach((doc) => {
+                    commentDocuments.push({ id: doc.id, ...doc.data() });
+                });
+
+                commentDocuments.sort((a, b) => {
+                    const timeA = a.timestamp ? a.timestamp.toMillis() : 0;
+                    const timeB = b.timestamp ? b.timestamp.toMillis() : 0;
+                    return timeB - timeA;
+                });
+
+                commentDocuments.forEach((data) => {
+                    const parentCommentId = data.id;
+
+                    const displayInfo = getUserDisplayHtml(data);
+                    const date = data.timestamp ? new Date(data.timestamp.toDate()).toLocaleString() : 'Just now (syncing...)';
+
+                    const canDelete = (data.userId === userId) || isModerator;
+                    const deleteButtonHtml = canDelete ?
+                        `<button data-id="${parentCommentId}" class="delete-comment-btn" style="color: red; margin-left: 10px; cursor: pointer; border: none; background: none; padding: 0;">[X Delete]</button>` : '';
+
+
+                    const commentWrapper = document.createElement('div');
+                    commentWrapper.style.marginBottom = '20px';
+
+                    const commentDetails = document.createElement('div');
+                    commentDetails.innerHTML = `
+                                <p style="margin: 5px 0 0 0; font-weight: bold; display: inline;">${displayInfo.displayName}:</p>
+                                ${displayInfo.tagHtml}
+                                ${deleteButtonHtml}
+                                <p style="margin: 0 0 10px 0; padding-left: 15px;">${data.text}</p>
+                                <p style="margin: 0 0 5px 0; font-size: 0.8em; color: gray;">— Posted on ${date}</p>
+                            `;
+                    commentWrapper.appendChild(commentDetails);
+
+                    if (canDelete) {
+                        commentDetails.querySelector('.delete-comment-btn').addEventListener('click', (e) => {
+                            const commentId = e.target.getAttribute('data-id');
+                            deleteCommentOrReply(null, commentId, false);
+                        });
+                    }
+
+                    const replyToggleBtn = document.createElement('button');
+                    replyToggleBtn.textContent = 'Reply';
+                    replyToggleBtn.style.marginLeft = '15px';
+                    replyToggleBtn.style.cursor = 'pointer';
+                    replyToggleBtn.setAttribute('aria-expanded', 'false');
+
+                    const replyFormContainer = document.createElement('div');
+                    replyFormContainer.id = `reply-form-container-${parentCommentId}`;
+                    replyFormContainer.style.display = 'none';
+
+                    commentWrapper.appendChild(replyToggleBtn);
+                    commentWrapper.appendChild(replyFormContainer);
+
+                    const repliesContainer = document.createElement('div');
+                    repliesContainer.style.paddingLeft = '30px';
+
+                    commentWrapper.appendChild(repliesContainer);
+
+                    const divider = document.createElement('hr');
+                    divider.style.border = '0';
+                    divider.style.borderTop = '1px solid #ccc';
+                    commentWrapper.appendChild(divider);
+
+                    container.appendChild(commentWrapper);
+
+                    // --- Event Listeners for the dynamic elements ---
+
+                    // 1. Reply Toggle Button
+                    replyToggleBtn.addEventListener('click', () => {
+                        const isExpanded = replyToggleBtn.getAttribute('aria-expanded') === 'true';
+                        if (isExpanded) {
+                            replyFormContainer.style.display = 'none';
+                            replyToggleBtn.setAttribute('aria-expanded', 'false');
+                        } else {
+                            replyFormContainer.style.display = 'block';
+                            replyToggleBtn.setAttribute('aria-expanded', 'true');
+
+                            // Re-generate the form content here to reflect the current display name
+                            replyFormContainer.innerHTML = createReplyForm(parentCommentId);
+
+                            // Re-bind the submit button listener after injecting new HTML
+                            const submitBtn = replyFormContainer.querySelector(`.reply-submit-btn`);
+                            if (submitBtn) {
+                                submitBtn.addEventListener('click', () => {
+                                    const parentId = submitBtn.getAttribute('data-parent-id');
+                                    const textInput = document.getElementById(`reply-text-input-${parentId}`);
+                                    const replyMessageEl = document.getElementById(`reply-message-${parentId}`);
+
+                                    const text = textInput.value.trim();
+
+                                    if (text.length > 0) {
+                                        saveReply(parentId, text, replyMessageEl)
+                                            .then(() => {
+                                                textInput.value = '';
+                                                replyFormContainer.style.display = 'none';
+                                                replyToggleBtn.setAttribute('aria-expanded', 'false');
+                                            });
+                                    } else {
+                                        replyMessageEl.textContent = 'Please enter reply text.';
+                                        replyMessageEl.style.color = 'orange';
+                                        setTimeout(() => { replyMessageEl.textContent = ''; }, 2000);
+                                    }
+                                });
+                            }
+                        }
+                    });
+
+
+                    // 3. Start listening for replies
+                    listenForReplies(parentCommentId, repliesContainer);
+                });
+            }, (error) => {
+                console.error("Error listening to comments:", error);
+                statusEl.textContent = 'CONNECTION ERROR! Database read failed (Check Console).';
+                statusEl.style.color = 'red';
+
+                // --- CRITICAL DEBUGGING CHECK ---
+                if (error.code === 'permission-denied') {
+                    console.error("\n*** FIREBASE SECURITY RULE CHECK FAILED FOR PUBLIC DATA READ ***");
+                    console.error("Action: The app failed to read from the main comments wall.");
+                    console.error("Fix: You must ensure your rules allow read access for authenticated users (request.auth != null) to this path:");
+                    console.error(`Required Rule Path: artifacts/${appId}/public/data/feedback_comments`);
+                    console.error("\n****************************************************************\n");
+                    container.innerHTML = '<p style="color: red; font-weight: bold;">Failed to load comments: PERMISSION DENIED. Check your **Firebase Security Rules** and the **Console** for specific path guidance.</p>';
+                } else {
+                    container.innerHTML = '<p style="color: red; font-weight: bold;">Failed to load comments. Check console for details (e.g. invalid project ID or network issues).</p>';
+                }
+
+                debugInfoEl.style.display = 'block'; // Show debug hint on read failure
+            });
+        }
+
+        // --- Event Listener Setup for Main Form ---
+        document.getElementById('submit-button').addEventListener('click', () => {
+            const commentInput = document.getElementById('comment-input');
+            const commentText = commentInput.value.trim();
+
+            if (commentText.length > 0) {
+                saveComment(commentText);
+            } else {
+                document.getElementById('message').textContent = 'Please enter a comment.';
+                document.getElementById('message').style.color = 'orange';
+                setTimeout(() => { document.getElementById('message').textContent = ''; }, 2000);
+            }
+        });
+
+        // Initialize the application
+        window.onload = initializeAuthAndDatabase;
+
+    </script>
+    <footer>
+        <h3>This is fully gemini generated. Do not expect too much.</h3>
+    </footer>
+</body>
+</html>

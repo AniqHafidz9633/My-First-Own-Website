@@ -1,0 +1,11 @@
+body {
+    background-image: linear-gradient(to right, yellow, orange);
+}
+
+.back-button img {
+    position: absolute;
+    top: -10px;
+    left: 1450px;
+    width: 10%;
+    height: auto;
+}

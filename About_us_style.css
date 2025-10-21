@@ -1,0 +1,39 @@
+body {
+    background-image: linear-gradient(to right, yellow, orange);
+}
+
+.back-button img{
+    position: absolute;
+    top: -10px;
+    left: 1450px;
+    width: 10%;
+    height: auto;
+}
+
+.Main-text {
+    font-family: sans-serif;
+    text-align: center
+}
+
+.Text {
+    font-family: sans-serif;
+    text-align: center;
+    text-size: 20px;
+}
+
+.Credits-list {
+    font-family: sans-serif;
+    font-size: 25px;
+    text-align: center;
+}
+
+.Credit {
+    font-family: sans-serif;
+    text-align: center;
+}
+
+.Special {
+    font-family: sans-serif;
+    font-size: 25px;
+    text-align: center;
+}

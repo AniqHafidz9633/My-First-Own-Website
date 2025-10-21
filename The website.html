@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <link rel="stylesheet" href="Styles\Main_web_style.css">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>My Website</title>
+    <link rel="icon" type="image/x-icon" href="Media\Image\favicon.ico">
+</head>
+<body>
+
+    <header>
+        <h1>Hi welcome to my website!</h1>
+    </header>
+
+    <div class="main-content">
+        <div class="left-section">
+            <video src="Media\Video\My video.mp4" controls width="100%"></video>
+        </div>
+
+        <div class="right-section">
+            <class="image-container">
+                <img src="Media\Image\Rick astley image.jpg" alt="Rick astley">
+                <div class="overlay-text">
+                    <p>Want to know more about Rick Astley? Click the button below this text.</p>
+                    <button onclick="Gotowiki()">CLICK HERE</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <footer>
+        <a href="About us.html">About us</a>
+        <a href="Feedback.html">Feedback</a>
+    </footer>
+    <script>
+      function Gotowiki() {
+        window.location.href="https://en.wikipedia.org/wiki/Rick_Astley";
+    }
+    </script>
+</body>
+</html>
